@@ -434,15 +434,15 @@ mcp = FastMCP(
         "one retailer or all four; `get_product` fetches one product by the "
         "id returned by a search. Prices are in EUR. Each retailer defaults "
         "to the store configured by the deployment (BM_HORNBACH_STORE, "
-        "BM_BAUHAUS_STORE, BM_OBI_STORE); passing `store` overrides it for "
-        "that call (hornbach/bauhaus: numeric branch/store id; obi: numeric "
-        "OBI store number). `store_pickup` is true/false when the retailer "
-        "reports per-store availability for the selected store (hornbach "
-        "search+detail, obi search+detail, bauhaus detail) and null when the "
+        "BM_BAUHAUS_STORE, BM_OBI_STORE, BM_GLOBUS_STORE); passing `store` "
+        "overrides it for that call (all numeric retailer store ids). "
+        "`store_pickup` is true/false when the retailer reports per-store "
+        "availability for the selected store (hornbach search+detail, obi "
+        "search+detail, bauhaus detail, globus detail) and null when the "
         "retailer exposes no per-store signal for that call (e.g. bauhaus "
-        "search results, globus). A retailer that fails (e.g. bauhaus behind "
-        "its bot-wall challenge) is reported in the `errors` list, never as "
-        "an empty result."
+        "and globus search results). A retailer that fails (e.g. bauhaus "
+        "behind its bot-wall challenge) is reported in the `errors` list, "
+        "never as an empty result."
     ),
 )
 
@@ -464,8 +464,9 @@ async def search_products(
         str | None,
         Field(
             description="Optional branch/store identifier to scope the search to "
-            "(hornbach/bauhaus: branch or store id; obi: OBI store number). "
-            "None uses the retailer's configured default store"
+            "(numeric retailer store/branch id: Hornbach branchCode, BAUHAUS "
+            "storeId, OBI storeNumber, Globus store id). None uses the "
+            "retailer's configured default store"
         ),
     ] = None,
     max_price: Annotated[
@@ -528,8 +529,9 @@ async def get_product(
     store: Annotated[
         str | None,
         Field(
-            description="Optional branch/store identifier (hornbach/bauhaus: branch "
-            "or store id; obi: OBI store number); None uses the retailer's "
+            description="Optional branch/store identifier (numeric retailer "
+            "store/branch id: Hornbach branchCode, BAUHAUS storeId, OBI "
+            "storeNumber, Globus store id); None uses the retailer's "
             "configured default store"
         ),
     ] = None,
@@ -592,8 +594,9 @@ async def compare_price(
         str | None,
         Field(
             description="Optional branch/store identifier to scope the search to "
-            "(hornbach/bauhaus: branch or store id; obi: OBI store number). "
-            "None uses the retailer's configured default store"
+            "(numeric retailer store/branch id: Hornbach branchCode, BAUHAUS "
+            "storeId, OBI storeNumber, Globus store id). None uses the "
+            "retailer's configured default store"
         ),
     ] = None,
     max_results: _MaxResults = None,

@@ -211,7 +211,12 @@ Each retailer can be pinned to a branch so `store_pickup` answers the real
   and returns `true` only when the store lists `availableQuantity > 0`.
   If the page does not confirm the requested store the adapter raises an
   error instead of returning a misleading `null`.
-- **Globus** — unchanged (Braunschweig default, `store` ignored).
+- **Globus** — `store` / `BM_GLOBUS_STORE` is the Globus store id; the
+  adapter calls `/changeStore/changeStoreByGlobusId/?storeid=<id>` so the
+  session's `_globus_markt_id`/`_globus_markt_token` cookies point at that
+  market. `get_product` returns the real "In diesem Markt" pickup reading
+  from the PDP widget (`store_pickup` true/false); search results still
+  carry `store_pickup: null` (listing pages have no per-store widget).
 
 Store numbers are the retailers' own: Hornbach branchCode (637 = Paderborn
 Am Stadion), BAUHAUS storeId (521 = Bielefeld), OBI storeNumber (529 =
@@ -255,6 +260,7 @@ server never binding its port.
 | `BM_HORNBACH_STORE` | *(unset)* | Default Hornbach branch code pinned with the `hbMarketCookie`/`hbMarketSession`/`hbMarketConfirmed` cookies (e.g. `637` = Paderborn Am Stadion). Unset keeps Hornbach's geo default. |
 | `BM_BAUHAUS_STORE` | `607` | Default BAUHAUS storeId for the `selectedStore` cookie and `get_product` store_pickup (e.g. `521` = Bielefeld). |
 | `BM_OBI_STORE` | *(unset)* | Default OBI store number (3 digits, e.g. `529` = Delbrück) sent as the `obi_storeid` cookie. Unset keeps the online-only behaviour (`store_pickup: null`). |
+| `BM_GLOBUS_STORE` | *(unset)* | Default Globus store id (e.g. `206` = Lippstadt) selected via the site's changeStore endpoint. Unset keeps the geo-default branch. |
 | `BM_DISPLAY` | `99` | Xvfb display number (entrypoint) |
 | `BM_SCREEN` | `1366x900x24` | Xvfb screen geometry (entrypoint) |
 | `LOG_LEVEL` | `INFO` | Python log level |

@@ -162,6 +162,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -178,6 +179,32 @@ log = logging.getLogger("baumarkt-mcp.globus")
 
 RETAILER = "globus"
 BASE_URL = "https://www.globus-baumarkt.de"
+
+
+def _configured_store() -> str | None:
+    """Default Globus store id from BM_GLOBUS_STORE (e.g. "206" = Lippstadt)."""
+    value = os.getenv("BM_GLOBUS_STORE", "").strip()
+    return value or None
+
+
+async def _pin_store(ctx: Any, store_id: str) -> None:
+    """Switch the storefront session to a Globus store id.
+
+    Globus's own changeStore endpoint sets the _globus_markt_id and
+    _globus_markt_token cookies (the token is server-issued, so the pair
+    cannot be forged) and redirects to the homepage; the following pages then
+    render the "In diesem Markt" widget for that store.
+    """
+    url = (
+        f"{BASE_URL}/changeStore/changeStoreByGlobusId/?storeid="
+        f"{quote_plus(store_id)}&target="
+    )
+    page = await ctx.new_page()
+    try:
+        await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        await page.wait_for_timeout(200)
+    finally:
+        await page.close()
 
 
 class GlobusParseError(RuntimeError):
@@ -594,12 +621,15 @@ async def search(
     not observed to be walled (see module docstring), so this is a defensive
     path, not the expected one.
     """
-    if store is not None:
-        log.warning(
-            "globus.search: store=%r requested but store-switching is not "
-            "implemented — results reflect the default (Braunschweig) branch",
-            store,
-        )
+    store_id = store if store is not None else _configured_store()
+    if store_id is not None:
+        store_id = str(store_id).strip()
+        if not store_id.isdigit():
+            log.warning(
+                "globus.search: store=%r is not a numeric Globus store id — ignoring",
+                store,
+            )
+            store_id = None
 
     def parse_search_page(
         page_num: int, remaining: int
@@ -670,6 +700,8 @@ async def search(
 
     results: list[Product] = []
     async with manager.context() as ctx:
+        if store_id:
+            await _pin_store(ctx, store_id)
         for page_num in range(1, _MAX_SEARCH_PAGES + 1):
             if len(results) >= max_results:
                 break
@@ -710,12 +742,15 @@ async def get_product(
     :class:`GlobusParseError` instead — "page did not render its product data"
     is a failure, not "no such product".
     """
-    if store is not None:
-        log.warning(
-            "globus.get_product: store=%r requested but store-switching is "
-            "not implemented — result reflects the default (Braunschweig) branch",
-            store,
-        )
+    store_id = store if store is not None else _configured_store()
+    if store_id is not None:
+        store_id = str(store_id).strip()
+        if not store_id.isdigit():
+            log.warning(
+                "globus.get_product: store=%r is not a numeric Globus store id — ignoring",
+                store,
+            )
+            store_id = None
 
     async def resolve_pdp(page: Any, response: Response | None) -> str | None:
         if response is not None and response.status >= 400:
@@ -775,6 +810,8 @@ async def get_product(
         return await _parse_pdp(page, product_id)
 
     async with manager.context() as ctx:
+        if store_id:
+            await _pin_store(ctx, store_id)
         pdp_url = await fetch_page(ctx, _build_search_url(product_id), resolve_pdp)
         if pdp_url is None:
             return None
