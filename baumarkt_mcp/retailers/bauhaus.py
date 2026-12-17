@@ -110,6 +110,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import re
 import time
 import urllib.parse
@@ -147,12 +148,13 @@ class BauhausParseError(RuntimeError):
     """
 
 
-# storeId 607 = Braunschweig — the only branch this project has measured.
-# Carried both as the `selectedStore` cookie (read by the storefront to pick
-# which store's data its own API calls ask for) and, for get_product's
+# Default storeId for the `selectedStore` cookie (read by the storefront to
+# pick which store's data its own API calls ask for) and for get_product's
 # purchasability lookup, matched against the storeId= query param the page's
-# own request ends up carrying.
-DEFAULT_STORE_ID = "607"
+# own request carries. Upstream default is 607 (Braunschweig, the branch the
+# project measured); BM_BAUHAUS_STORE overrides it per deployment (521 =
+# BAUHAUS Bielefeld, Finkenstraße 52, 33609 Bielefeld).
+DEFAULT_STORE_ID = os.getenv("BM_BAUHAUS_STORE", "607").strip() or "607"
 
 # Confirmed live 2026-08-06: `/p/<id>` (no slug) resolves the canonical
 # product page directly, no redirect needed. `/<url_friendly_name>/p/<id>` is
@@ -530,8 +532,9 @@ async def search(
     """Search bauhaus.info for `query`, returning up to `max_results` products.
 
     `store` selects the branch used for the `selectedStore` cookie (default
-    :data:`DEFAULT_STORE_ID`, Braunschweig — the only branch measured for
-    this project); it does not affect any field on the returned `Product`s
+    :data:`DEFAULT_STORE_ID`, overridable with ``BM_BAUHAUS_STORE``; upstream
+    default 607 = Braunschweig, 521 = Bielefeld); it does not affect any
+    field on the returned `Product`s
     (see module docstring — search results carry no confirmed per-store
     signal, so `store_pickup` is always `None` here regardless of `store`).
 
@@ -741,7 +744,8 @@ async def get_product(
     """Fetch a single bauhaus product by its id (the SKU shown on the site).
 
     `store` selects the branch for the `selectedStore` cookie and for
-    `store_pickup` (default :data:`DEFAULT_STORE_ID`, Braunschweig).
+    `store_pickup` (default :data:`DEFAULT_STORE_ID`, overridable with
+    ``BM_BAUHAUS_STORE``: upstream default 607 = Braunschweig, 521 = Bielefeld).
 
     Navigates directly to ``/p/<product_id>`` (confirmed live to resolve the
     canonical product page with no slug needed). Data is assembled from

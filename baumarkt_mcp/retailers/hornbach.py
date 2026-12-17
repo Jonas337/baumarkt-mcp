@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from typing import Any
 from urllib.parse import quote
@@ -55,6 +56,43 @@ log = logging.getLogger("baumarkt-mcp.retailers.hornbach")
 
 RETAILER = "hornbach"
 BASE_URL = "https://www.hornbach.de"
+
+
+def _configured_store() -> str | None:
+    """Default branch code from BM_HORNBACH_STORE (e.g. "637" = Paderborn).
+
+    Empty/unset keeps the upstream geo-default behaviour.
+    """
+    value = os.getenv("BM_HORNBACH_STORE", "").strip()
+    return value or None
+
+
+def _resolve_store_code(store: str | None) -> str | None:
+    """Return a numeric branch code to pin, or None for legacy name filtering."""
+    raw = store if store is not None else _configured_store()
+    if raw is None:
+        return None
+    raw = str(raw).strip()
+    return raw if raw.isdigit() else None
+
+
+async def _pin_store(ctx: Any, code: str) -> None:
+    """Pin the Hornbach storefront session to branch *code*.
+
+    Hornbach selects the market with the hbMarketCookie / hbMarketSession
+    cookies (the numeric branch code) and only renders the OnSitePickup offer
+    for the selected market once hbMarketConfirmed=confirmed is present.
+    """
+    await ctx.add_cookies(
+        [
+            {"name": name, "value": value, "domain": ".hornbach.de", "path": "/"}
+            for name, value in (
+                ("hbMarketCookie", code),
+                ("hbMarketSession", code),
+                ("hbMarketConfirmed", "confirmed"),
+            )
+        ]
+    )
 
 
 class HornbachParseError(RuntimeError):
@@ -336,20 +374,30 @@ def _pick_pickup_offer(offers: list[dict], store: str | None) -> dict | None:
     return None
 
 
-def _derive_store_pickup(offers: list[dict], store: str | None) -> bool | None:
-    """See ``Product.store_pickup`` in models.py: bool when explicitly stated,
-    ``None`` when there is no pickup signal at all (no pickup offer present,
-    e.g. the query asked for a branch Hornbach doesn't expose one for).
+def _derive_store_pickup(
+    offers: list[dict], store: str | None, *, store_pinned: bool = False
+) -> bool | None:
+    """See ``Product.store_pickup`` in models.py.
+
+    With a pinned branch (numeric branch code sent as store cookies) the
+    page's JSON-LD carries an OnSitePickup offer only when that branch can
+    actually hand the item over — its absence therefore means "not available
+    for pickup at this branch" (False), not "unknown". Without pinning and
+    with no matching pickup offer the signal is genuinely unknown (None).
     """
     pickup_offer = _pick_pickup_offer(offers, store)
     if pickup_offer is None:
-        return None
+        return False if store_pinned else None
     availability = normalize_availability(pickup_offer.get("availability"))
-    return availability == "InStock"
+    return availability in ("InStock", "LimitedAvailability")
 
 
 def _product_from_ldjson(
-    obj: dict, *, fallback_url: str | None, store: str | None
+    obj: dict,
+    *,
+    fallback_url: str | None,
+    store: str | None,
+    store_pinned: bool = False,
 ) -> Product | None:
     """Build a `Product` from one schema.org ``Product`` JSON-LD object.
 
@@ -404,7 +452,7 @@ def _product_from_ldjson(
         availability=availability,
         url=url,
         image=_extract_image(obj),
-        store_pickup=_derive_store_pickup(offers, store),
+        store_pickup=_derive_store_pickup(offers, store, store_pinned=store_pinned),
     )
 
 
@@ -484,6 +532,9 @@ async def search(
     # extra path segment — quote()'s default safe="/" would silently split
     # the URL and turn a real query into an empty/garbage result.
     url = f"{BASE_URL}/s/{quote(query, safe='')}"
+    requested_code = _resolve_store_code(store)
+    filter_store = requested_code or store
+    store_pinned = bool(requested_code)
 
     async def parse_search(page: Any, response: Response | None) -> list[Product]:
         _require_ok(response, f"search page for {query!r}")
@@ -526,7 +577,10 @@ async def search(
                 continue
             try:
                 product = _product_from_ldjson(
-                    resolved, fallback_url=None, store=store
+                    resolved,
+                    fallback_url=None,
+                    store=filter_store,
+                    store_pinned=store_pinned,
                 )
             except Exception:  # noqa: BLE001 - one bad item must not kill the search
                 log.warning(
@@ -538,6 +592,8 @@ async def search(
         return results
 
     async with manager.context() as ctx:
+        if requested_code:
+            await _pin_store(ctx, requested_code)
         return await fetch_page(ctx, url, parse_search)
 
 
@@ -574,6 +630,9 @@ async def get_product(
     Product block, so its absence means the page changed or the fetch was
     degraded, and reporting that as "no such product" would be a lie.
     """
+    requested_code = _resolve_store_code(store)
+    filter_store = requested_code or store
+    store_pinned = bool(requested_code)
     if product_id.startswith("http://") or product_id.startswith("https://"):
         url = product_id
     else:
@@ -611,7 +670,12 @@ async def get_product(
                 "no Product/ProductGroup JSON-LD"
             )
 
-        product = _product_from_ldjson(product_obj, fallback_url=page.url, store=store)
+        product = _product_from_ldjson(
+            product_obj,
+            fallback_url=page.url,
+            store=filter_store,
+            store_pinned=store_pinned,
+        )
         if product is None:
             raise HornbachParseError(
                 f"hornbach Product JSON-LD for {product_id!r} does not "
@@ -620,4 +684,6 @@ async def get_product(
         return product
 
     async with manager.context() as ctx:
+        if requested_code:
+            await _pin_store(ctx, requested_code)
         return await fetch_page(ctx, url, parse_product)

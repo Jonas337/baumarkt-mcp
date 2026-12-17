@@ -188,6 +188,35 @@ the unrecoverable image-CAPTCHA variant) and bauhaus's Turnstile/WAF pages —
 so a wall that never clears ends as an explicit `blocked by a challenge`
 error, never as an empty result. obi is excluded from the pool entirely.
 
+## Store pinning & in-store availability
+
+Each retailer can be pinned to a branch so `store_pickup` answers the real
+"can I collect it there" question for *your* store instead of a default:
+
+- **Hornbach** — numeric `store` / `BM_HORNBACH_STORE` sets the
+  `hbMarketCookie`, `hbMarketSession` and `hbMarketConfirmed=confirmed`
+  cookies before navigation. With the branch pinned, the page's JSON-LD
+  `OnSitePickup` offer is for that branch: present + in stock -> `true`,
+  absent or out of stock -> `false` (not available for pickup there). Works
+  for both `search_products` and `get_product`.
+- **BAUHAUS** — `store` / `BM_BAUHAUS_STORE` sets the `selectedStore` cookie
+  (search and detail) and the `storeId=` used by the captured
+  `/api/purchasability` calls. `get_product` returns a real per-store
+  `store_pickup`; search results still carry `store_pickup: null` (no
+  confirmed per-store signal at search granularity).
+- **OBI** — `store` / `BM_OBI_STORE` is the 3-digit OBI store number sent as
+  the `obi_storeid` cookie. Search parses `anzeigeMarktVerfuegbarkeit`
+  (`VORRAETIG`/`RESERVIERBAR` -> `true`, `NICHT_VORRAETIG` -> `false`).
+  `get_product` calls `/api/pdp/v1/availability/sp/<id>?postalCode=<store zip>`
+  and returns `true` only when the store lists `availableQuantity > 0`.
+  If the page does not confirm the requested store the adapter raises an
+  error instead of returning a misleading `null`.
+- **Globus** — unchanged (Braunschweig default, `store` ignored).
+
+Store numbers are the retailers' own: Hornbach branchCode (637 = Paderborn
+Am Stadion), BAUHAUS storeId (521 = Bielefeld), OBI storeNumber (529 =
+Delbrück).
+
 ## Running it
 
 ```bash
@@ -223,6 +252,9 @@ server never binding its port.
 | `BM_CIRCUIT_COOLDOWN_S` | `900` | Seconds a tripped retailer circuit stays open before allowing one half-open probe |
 | `BM_PROXY` | *(none)* | Egress proxy URL for the browser, e.g. `http://10.0.0.5:8888` |
 | `BM_PROXY_USERNAME` / `BM_PROXY_PASSWORD` | *(none)* | Optional proxy auth |
+| `BM_HORNBACH_STORE` | *(unset)* | Default Hornbach branch code pinned with the `hbMarketCookie`/`hbMarketSession`/`hbMarketConfirmed` cookies (e.g. `637` = Paderborn Am Stadion). Unset keeps Hornbach's geo default. |
+| `BM_BAUHAUS_STORE` | `607` | Default BAUHAUS storeId for the `selectedStore` cookie and `get_product` store_pickup (e.g. `521` = Bielefeld). |
+| `BM_OBI_STORE` | *(unset)* | Default OBI store number (3 digits, e.g. `529` = Delbrück) sent as the `obi_storeid` cookie. Unset keeps the online-only behaviour (`store_pickup: null`). |
 | `BM_DISPLAY` | `99` | Xvfb display number (entrypoint) |
 | `BM_SCREEN` | `1366x900x24` | Xvfb screen geometry (entrypoint) |
 | `LOG_LEVEL` | `INFO` | Python log level |

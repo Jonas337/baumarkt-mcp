@@ -32,8 +32,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import urllib.parse
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -165,6 +167,112 @@ def _extract_initial_state(html: str) -> dict[str, Any]:
         ) from exc
 
 
+def _store_number(store: str | None) -> str | None:
+    """Resolve the OBI store number to pin (3-digit, e.g. "529" = Delbrück).
+
+    `store` (if given) wins, else BM_OBI_STORE. Empty/unset = online-only,
+    store_pickup stays None (upstream behaviour).
+    """
+    raw = store if store is not None else os.getenv("BM_OBI_STORE", "")
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit():
+        raise ObiError(
+            f"obi: store must be the numeric OBI store number "
+            f"(3 digits, e.g. 529 for Delbrück); got {raw!r}"
+        )
+    return raw
+
+
+def _map_market_availability(code: str | None) -> bool | None:
+    """Map OBI's store availability code to store_pickup (bool / None)."""
+    if not code:
+        return None
+    return {
+        "VORRAETIG": True,
+        "RESERVIERBAR": True,
+        "NICHT_VORRAETIG": False,
+        "KEIN_MARKT_AUSGEWAEHLT": None,
+    }.get(str(code).strip().upper())
+
+
+_store_meta_cache: dict[str, dict[str, str]] = {}
+
+
+async def _store_meta(store_number: str) -> dict[str, str]:
+    """Look up zip/name for an OBI store number (cached per process)."""
+    if not _store_meta_cache:
+        client = _get_client()
+        try:
+            r = await client.get(
+                f"{BASE_URL}/api/disc/store/locator/country/de",
+                headers={
+                    "x-obi-application": "disc-storefinder",
+                    "Accept": "application/json",
+                    "Accept-Language": "de-DE",
+                },
+            )
+            r.raise_for_status()
+            data = r.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ObiError(f"obi.de: store locator request failed: {exc}") from exc
+        for st in data.get("stores") or []:
+            if not isinstance(st, dict):
+                continue
+            num = str(st.get("storeNumber") or "").strip()
+            addr = st.get("address") or {}
+            if num:
+                _store_meta_cache[num] = {
+                    "zip": str(addr.get("zip") or "").strip(),
+                    "name": str(st.get("name") or "").strip(),
+                }
+    meta = _store_meta_cache.get(store_number)
+    if meta is None or not meta.get("zip"):
+        raise ObiError(f"obi.de: unknown store number {store_number!r}")
+    return meta
+
+
+async def _store_pickup_for_product(product_id: str, store_number: str) -> bool:
+    """Real per-store pickup availability from OBI's availability API."""
+    meta = await _store_meta(store_number)
+    url = (
+        f"{BASE_URL}/api/pdp/v1/availability/sp/"
+        f"{urllib.parse.quote(product_id, safe='')}"
+        f"?lang=de-DE&postalCode={urllib.parse.quote(meta['zip'])}&quantity=1"
+    )
+    client = _get_client()
+    try:
+        r = await client.get(
+            url,
+            headers={"Accept": "application/json"},
+            cookies={"obi_storeid": store_number},
+        )
+    except httpx.HTTPError as exc:
+        raise ObiError(f"obi.de: availability request failed: {exc}") from exc
+    if r.status_code != 200:
+        raise ObiError(
+            f"obi.de: availability request returned HTTP {r.status_code}"
+        )
+    try:
+        data = r.json()
+    except ValueError as exc:
+        raise ObiError(f"obi.de: availability response was not JSON: {exc}") from exc
+    for st in data.get("pickupStores") or []:
+        if not isinstance(st, dict):
+            continue
+        info = st.get("pickupStoreInfo") or {}
+        if (
+            str(st.get("pickupId") or "") == store_number
+            or str(info.get("postalCode") or "") == meta["zip"]
+        ):
+            try:
+                return int(st.get("availableQuantity") or 0) > 0
+            except (TypeError, ValueError):
+                return False
+    return False
+
+
 def _map_online_availability(code: str | None) -> str | None:
     """Map OBI's own ``anzeigeOnlineBestellbarkeit`` codes to the shared vocabulary."""
     if not code:
@@ -184,7 +292,9 @@ def _absolute_url(url: str | None) -> str | None:
     return BASE_URL + url
 
 
-def _product_from_search_item(item: dict[str, Any]) -> Product | None:
+def _product_from_search_item(
+    item: dict[str, Any], *, store_pickup: bool | None = None
+) -> Product | None:
     """Build a Product from one entry of the search blob's ``ergebnisListe``.
 
     Returns ``None`` (rather than raising) for a malformed entry — callers
@@ -240,7 +350,7 @@ def _product_from_search_item(item: dict[str, Any]) -> Product | None:
         availability=availability,
         url=url,
         image=image,
-        store_pickup=None,
+        store_pickup=store_pickup,
     )
 
 
@@ -271,10 +381,14 @@ async def search(
     if not query or max_results <= 0:
         return []
 
+    store_number = _store_number(store)
     url = f"{BASE_URL}/search/{urllib.parse.quote(query, safe='')}/"
     client = _get_client()
+    request_kwargs: dict[str, Any] = {}
+    if store_number:
+        request_kwargs["cookies"] = {"obi_storeid": store_number}
     try:
-        response = await client.get(url)
+        response = await client.get(url, **request_kwargs)
     except httpx.HTTPError as exc:
         raise ObiError(f"obi.de: search request failed: {exc}") from exc
 
@@ -316,13 +430,32 @@ async def search(
     if not isinstance(result_list, list):
         raise ObiError("obi.de: ergebnisListe was not a list")
 
+    if store_number:
+        selected = str(
+            (suche.get("suchergebnis") or {}).get("dreistelligeMarktNummer") or ""
+        ).strip()
+        if selected != store_number:
+            raise ObiError(
+                f"obi.de: requested store {store_number} was not applied "
+                f"(page reports store {selected or 'none'})"
+            )
+
     products: list[Product] = []
     skipped = 0
+    unknown_market_codes: set[str] = set()
     for item in result_list:
         if len(products) >= max_results:
             break
+        store_pickup = None
+        if store_number and isinstance(item, dict):
+            raw_code = item.get("anzeigeMarktVerfuegbarkeit")
+            store_pickup = _map_market_availability(raw_code)
+            if store_pickup is None and raw_code and str(raw_code).upper() not in (
+                "KEIN_MARKT_AUSGEWAEHLT",
+            ):
+                unknown_market_codes.add(str(raw_code))
         try:
-            product = _product_from_search_item(item)
+            product = _product_from_search_item(item, store_pickup=store_pickup)
         except Exception:  # noqa: BLE001 - one bad item must not sink the list
             skipped += 1
             log.warning("obi: skipping malformed search item", exc_info=True)
@@ -336,6 +469,11 @@ async def search(
             "obi: search for %r: skipped %d unparseable result entries",
             query,
             skipped,
+        )
+    if unknown_market_codes:
+        log.warning(
+            "obi: unknown anzeigeMarktVerfuegbarkeit code(s) %s — store_pickup left None",
+            sorted(unknown_market_codes),
         )
     if not products and result_list:
         # OBI returned entries and not one normalised — that is an
@@ -491,10 +629,14 @@ async def get_product(product_id: str, *, store: str | None = None) -> Product |
     if not product_id:
         return None
 
+    store_number = _store_number(store)
     url = f"{BASE_URL}/p/{urllib.parse.quote(product_id, safe='')}"
     client = _get_client()
+    request_kwargs: dict[str, Any] = {}
+    if store_number:
+        request_kwargs["cookies"] = {"obi_storeid": store_number}
     try:
-        response = await client.get(url)
+        response = await client.get(url, **request_kwargs)
     except httpx.HTTPError as exc:
         raise ObiError(f"obi.de: product request failed: {exc}") from exc
 
@@ -524,4 +666,7 @@ async def get_product(product_id: str, *, store: str | None = None) -> Product |
             f"obi.de: Product JSON-LD for {product_id!r} lacks usable "
             "sku/name fields"
         )
+    if store_number:
+        store_pickup = await _store_pickup_for_product(product_id, store_number)
+        product = replace(product, store_pickup=store_pickup)
     return product

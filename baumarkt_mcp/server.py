@@ -432,11 +432,17 @@ mcp = FastMCP(
         "for products and compare prices. `compare_price` shows all four "
         "retailers side by side, cheapest first; `search_products` searches "
         "one retailer or all four; `get_product` fetches one product by the "
-        "id returned by a search. Prices are in EUR. Every result carries a "
-        "`store_pickup` field for whether the item can be collected at the "
-        "retailer's local (Braunschweig-area) branch. A retailer that fails "
-        "(e.g. bauhaus behind its bot-wall challenge) is reported in the "
-        "`errors` list, never as an empty result."
+        "id returned by a search. Prices are in EUR. Each retailer defaults "
+        "to the store configured by the deployment (BM_HORNBACH_STORE, "
+        "BM_BAUHAUS_STORE, BM_OBI_STORE); passing `store` overrides it for "
+        "that call (hornbach/bauhaus: numeric branch/store id; obi: numeric "
+        "OBI store number). `store_pickup` is true/false when the retailer "
+        "reports per-store availability for the selected store (hornbach "
+        "search+detail, obi search+detail, bauhaus detail) and null when the "
+        "retailer exposes no per-store signal for that call (e.g. bauhaus "
+        "search results, globus). A retailer that fails (e.g. bauhaus behind "
+        "its bot-wall challenge) is reported in the `errors` list, never as "
+        "an empty result."
     ),
 )
 
@@ -457,8 +463,9 @@ async def search_products(
     store: Annotated[
         str | None,
         Field(
-            description="Optional branch/store identifier to scope the search to; "
-            "None uses each retailer's default (Braunschweig) branch"
+            description="Optional branch/store identifier to scope the search to "
+            "(hornbach/bauhaus: branch or store id; obi: OBI store number). "
+            "None uses the retailer's configured default store"
         ),
     ] = None,
     max_price: Annotated[
@@ -521,8 +528,9 @@ async def get_product(
     store: Annotated[
         str | None,
         Field(
-            description="Optional branch/store identifier; None uses the retailer's "
-            "default (Braunschweig) branch"
+            description="Optional branch/store identifier (hornbach/bauhaus: branch "
+            "or store id; obi: OBI store number); None uses the retailer's "
+            "configured default store"
         ),
     ] = None,
 ) -> dict[str, Any]:
@@ -583,8 +591,9 @@ async def compare_price(
     store: Annotated[
         str | None,
         Field(
-            description="Optional branch/store identifier to scope the search to; "
-            "None uses each retailer's default (Braunschweig) branch"
+            description="Optional branch/store identifier to scope the search to "
+            "(hornbach/bauhaus: branch or store id; obi: OBI store number). "
+            "None uses the retailer's configured default store"
         ),
     ] = None,
     max_results: _MaxResults = None,
@@ -595,7 +604,8 @@ async def compare_price(
     The one-call answer to "who sells this cheapest, and can I collect it
     locally today": results are sorted by price ascending (products with no
     listed price sort last), and each result's ``store_pickup`` field says
-    whether the item is available for pickup at the retailer's local branch.
+    whether the item is available for pickup/reserve at the retailer's
+    selected store (null when that retailer exposes no per-store signal).
     A retailer that fails (e.g. bauhaus behind its Cloudflare challenge) is
     reported in ``errors`` while the others' results are still returned.
     """
